@@ -34,6 +34,17 @@ brew install --cask wjchoi87/tap/macdroid
 
 adb and scrcpy are bundled — nothing else to install. The optional CLI (`macdroid-cli-<version>-macos-arm64.zip`) uses the tools inside `/Applications/MacDroid.app`.
 
+### What gets installed on the phone: the MacDroid input method
+
+For Korean/CJK composition, **a tiny input method app ("MacDroid 입력기", package `kr.macdroid.ime`, ~12 KB) is installed on the phone automatically on the first desktop/mirror session**. It ships inside MacDroid.app and is installed over adb — nothing to do on the phone.
+
+- **What it does**: inserts text committed on your Mac directly into the phone's focused field (`commitText`). Works even in apps that ignore the paste key (terminals) and never touches the phone's clipboard
+- **No permissions**: no internet permission — typed text cannot leave the phone. No launcher icon either
+- **Keyboard switching**: selected as the default keyboard for the session and **your previous keyboard is restored automatically when the session ends**. If MacDroid crashes, the input method switches back on its own after a few seconds
+- **Using the phone while DeX is open**: tapping a text field on the phone shows an "open phone keyboard" panel — one tap switches to the phone's keyboard, and typing from the Mac again switches back automatically
+- **First-install prompt**: depending on your phone settings, a "verify apps installed via USB" (Play Protect) dialog may appear — allow it. Samsung's Auto Blocker can block USB installs if enabled
+- **Removal**: Settings → Apps → MacDroid 입력기 → Uninstall, or `adb uninstall kr.macdroid.ime`. Uninstalling MacDroid on the Mac does not remove it — remove it manually if you want
+
 ### Requirements (building from source)
 
 - macOS 14.0 (Sonoma) or later
