@@ -25,6 +25,8 @@ final class MirrorSession: VideoFeedSession {
 
     private weak var appState: AppState?
     private var stayOnSaved: Int?
+    /// MacDroid 입력기 연결(데스크톱 세션과 같은 기기면 공유).
+    private(set) var ime: ImeBridge?
 
     var input: DesktopStream? { stream }
 
@@ -56,6 +58,7 @@ final class MirrorSession: VideoFeedSession {
         }
         stream.start()
         self.stream = stream
+        if ime == nil { ime = ImeBridge.acquire(serial: serial, mirror: true) }
         // 세션 동안 폰이 잠들지 않게(이전값 기억 — 종료 시 복구)
         Task { if let previous = await ADB.enableStayAwake(serial: serial) { stayOnSaved = previous } }
     }
@@ -68,6 +71,10 @@ final class MirrorSession: VideoFeedSession {
     func stop() {
         stream?.stop()
         stream = nil
+        if let ime {
+            ImeBridge.release(ime)   // 마지막 세션이면 원래 키보드로 되돌린다
+            self.ime = nil
+        }
         if let previous = stayOnSaved {
             stayOnSaved = nil
             Task { await ADB.restoreStayAwake(serial: serial, previous: previous) }

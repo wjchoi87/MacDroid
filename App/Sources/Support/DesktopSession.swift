@@ -68,6 +68,10 @@ final class DesktopSession {
 
     private weak var appState: AppState?
     private var stream: DesktopStream?
+    /// MacDroid 입력기 연결(글자 입력·⌘V 텍스트) — 준비 전이면 클립보드 붙여넣기로 폴백한다.
+    private(set) var ime: ImeBridge?
+    /// 입력기 상태(상태바 표시용) — 브리지 콜백으로 갱신된다.
+    private(set) var imePhase: ImeBridge.State = .preparing
     private var pollTask: Task<Void, Never>?
     private var lastAwakeCheck = Date.distantPast
     /// 폰이 잠들어(Dozing·화면보호기 등) 데스크톱이 실제로 멈춘 상태인지 — 5초마다 확인.
@@ -236,6 +240,19 @@ final class DesktopSession {
         // 여기서 깨우지 않는다 — 디스플레이가 준비되는 동안(수 초) 폰 화면·화면보호기가 켜져 보였다(실측).
         // 깨우기는 displayReady에서 wakelock·패널 끄기와 붙여서 한다.
         stream.start()
+        /* 변경 전 정책: 입력기 준비를 displayReady(가상 디스플레이 생성 후)에서 시작했다 — 창이 뜨고도
+             2~6초 뒤라 첫 입력이 클립보드로 샜다(대장님 신고).
+           변경 후 정책: DeX 열자마자(start) 시작해 디스플레이 생성과 병렬로 준비한다. 입력기 설치는
+             디스플레이와 무관하므로 안전하다. 준비 중 입력은 ImeBridge가 버퍼링한다.
+           영향 범위: 데스크톱 세션 시작 시 입력기 준비 시점만(미러는 기존대로 start에서 시작). */
+        if ime == nil {
+            let bridge = ImeBridge.acquire(serial: serial)
+            bridge.onPhaseChange = { [weak self] phase in
+                Task { @MainActor in self?.imePhase = phase }
+            }
+            ime = bridge
+            imePhase = bridge.phase
+        }
     }
 
     func stop() {
@@ -249,6 +266,10 @@ final class DesktopSession {
         stream?.onEnd = nil
         stream?.stop()
         stream = nil
+        if let ime {
+            ImeBridge.release(ime)   // 마지막 세션이면 원래 키보드로 되돌린다
+            self.ime = nil
+        }
         displayId = nil
         windows = []
         minimized = []
@@ -638,6 +659,9 @@ final class DesktopSession {
 
     var input: DesktopStream? { stream }
 
+    /// 입력기 연결 재시도(상태바 버튼 — 실패했을 때만 동작).
+    func retryIME() { ime?.retry() }
+
     // MARK: 클립보드·파일 주고받기(맥 ⇄ 폰)
 
     /* 변경 전 정책: 텍스트는 기기→맥만 자동 동기(onClipboard)됐고, 맥→기기 ⌘V는 앱 창(DesktopVideoView)이
@@ -667,6 +691,11 @@ final class DesktopSession {
     private var transferHideTask: Task<Void, Never>?
 
     /// ⌘V — 맥 클립보드를 기기에 붙여넣는다. 파일이면 폰 Download으로, 이미지면 png로 만들어 전송한다.
+    /* 변경 전 정책: 텍스트는 기기 클립보드에 넣고 물리 Ctrl+V로 붙여넣었다.
+       변경 후 정책: MacDroid 입력기가 연결돼 있으면 텍스트를 commitText로 바로 넣는다(기기 클립보드는 건드리지 않음).
+         연결 전·실패 시에는 기존 클립보드+Ctrl+V 그대로.
+       변경 이유: 터미널 등 Ctrl+V를 붙여넣기로 받지 않는 앱에서 텍스트가 안 들어갔다(xita CLI는 '클립보드에 그림 없음').
+       영향 범위: 데스크톱 ⌘V의 텍스트 분기만. 파일·이미지 전송은 그대로. */
     func pasteFromMac() {
         let board = NSPasteboard.general
         if let urls = board.readObjects(forClasses: [NSURL.self],
@@ -675,7 +704,11 @@ final class DesktopSession {
             return
         }
         if let text = board.string(forType: .string), !text.isEmpty {
-            stream?.setClipboard(text, paste: true)
+            if let ime, ime.acceptsInput {
+                ime.commit(text)
+            } else {
+                stream?.setClipboard(text, paste: true)
+            }
             return
         }
         // 이미지(스크린샷 ⌘⇧⌃Ⓢ 등) — png 파일로 만들어 전송. 텍스트·파일이 없을 때만.
@@ -1199,6 +1232,8 @@ final class DesktopSession {
 protocol VideoFeedSession: AnyObject {
     var frames: FrameHub { get }
     var input: DesktopStream? { get }
+    /// 글자 입력용 MacDroid 입력기 연결(없거나 준비 전이면 클립보드 붙여넣기로 폴백).
+    var ime: ImeBridge? { get }
     func nudgeAwake()
     func back()
     func back(windowID: Int)

@@ -54,6 +54,11 @@ enum Binaries {
         resolvedDir.deletingLastPathComponent().appending(path: "share/macdroid/appindex.jar")
     }
 
+    /// 기기에 설치하는 MacDroid 입력기(APK) — scripts/build-ime.sh가 만든다(ImeBridge).
+    static var imeApk: URL {
+        resolvedDir.deletingLastPathComponent().appending(path: "share/macdroid/macdroid-ime.apk")
+    }
+
     static var scrcpyServer: URL {
         // scrcpy 바이너리 기준 상대 위치: <bin>/../share/scrcpy/scrcpy-server
         resolvedDir.deletingLastPathComponent()

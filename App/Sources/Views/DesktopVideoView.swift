@@ -8,9 +8,10 @@ import os
    같은 프레임을 공유). 입력 좌표는 창 영역(px) 기준으로 가상 디스플레이 좌표로 바꿔 보낸다 — 기기도 같은 z순서라
    그 지점의 맨 위 창(= 클릭한 창)이 받는다.
    키보드: Esc는 뒤로가기(KEYCODE_BACK). ABC 등 비조합 입력소스는 물리 키코드(uhid) 그대로.
-   한/중/일 조합형 IME는 macOS 입력기가 조합(interpretKeyEvents)하고, 확정된 글자를 전달한다 —
-   ASCII는 눌렀던 물리 키 재전송, 비ASCII(한글 등)는 클립보드+물리 Ctrl+V(uhid)로 넣는다.
-   클립보드 방식은 폰 IME가 어느 디스플레이에 붙어 있는지와 무관하게 동작한다(폰 화면 켜짐/꺼짐 모두 한글 입력).
+   한/중/일 조합형 IME는 macOS 입력기가 조합(interpretKeyEvents)하고, 그 결과를 기기의 MacDroid 입력기(ImeBridge)로
+   보낸다 — 조합 중 글자는 setComposingText, 확정은 commitText, 편집·이동 키도 같은 연결로(순서 보장).
+   입력기가 준비 중이면 글자는 버퍼에 쌓였다가 연결 완료 시 순서대로 들어가고, 준비에 실패했으면 예전 방식:
+   ASCII는 눌렀던 물리 키 재전송, 비ASCII는 클립보드+물리 Ctrl+V(uhid).
    ⌘C/⌘X/⌘A/⌘Z는 Ctrl 조합, ⌘V는 맥 클립보드를 붙여 넣는다. */
 final class DesktopVideoView: NSView, @preconcurrency NSTextInputClient {
     /// 입력 경로 진단 로그 — 한글 입력이 어느 단계에서 끊기는지 Console.app(subsystem=MacDroid)에서 확인용.
@@ -324,14 +325,29 @@ final class DesktopVideoView: NSView, @preconcurrency NSTextInputClient {
         }
     }
 
-    // MARK: NSTextInputClient (한글 등 입력기 조합 → 확정된 글자만 보낸다)
+    // MARK: NSTextInputClient (한글 등 입력기 조합 → 기기 MacDroid 입력기로)
 
+    /// 글자를 받을 MacDroid 입력기 — 준비 중이면 버퍼링됐다가 연결 시 전송된다. 실패·종료면 nil(클립보드 폴백).
+    private var inputIME: ImeBridge? {
+        guard let ime = session?.ime, ime.acceptsInput else { return nil }
+        return ime
+    }
+
+    /* 변경 전 정책: 확정 글자만 보냈다 — ASCII 한 글자는 물리 키 재전송, 나머지는 클립보드+물리 Ctrl+V.
+         조합 중 글자는 기기에 보이지 않았다.
+       변경 후 정책: MacDroid 입력기가 글자를 받으면(준비 중 포함 — 버퍼링) 확정 글자 전부(ASCII 포함)를 commitText로 넣는다.
+         입력기가 없거나 준비에 실패했으면 변경 전 방식 그대로.
+       변경 이유: Ctrl+V를 붙여넣기로 받지 않는 앱(터미널 — xita CLI는 '클립보드에 그림 없음')에서 한글이 안 들어갔다.
+         ASCII도 같은 연결로 보내야 한글 확정 → 공백 순서가 뒤바뀌지 않는다(물리 키는 다른 소켓).
+       영향 범위: 조합형 입력소스(한/중/일)일 때의 데스크톱·미러 창 글자 입력. ABC 입력소스는 물리 키(uhid) 그대로. */
     func insertText(_ string: Any, replacementRange: NSRange) {
         marked = nil
         let text = (string as? String) ?? (string as? NSAttributedString)?.string ?? ""
         let isASCII = text.unicodeScalars.allSatisfy(\.isASCII)
         Self.log.info("insertText len=\(text.count, privacy: .public) ascii=\(isASCII, privacy: .public)")
-        if isASCII, let ev = pendingKeyEvent, text.count == 1, let usage = Self.hidUsage[ev.keyCode] {
+        if let ime = inputIME {
+            ime.commit(text)
+        } else if isASCII, let ev = pendingKeyEvent, text.count == 1, let usage = Self.hidUsage[ev.keyCode] {
             // 영어/ASCII 한 글자 — 눌렀던 물리 키를 그대로 재전송(기존 uhid 동작 유지, keyUp이 해제)
             hidKeys.insert(usage)
             sendHIDReport(Self.hidModifiers(ev.modifierFlags))
@@ -342,24 +358,30 @@ final class DesktopVideoView: NSView, @preconcurrency NSTextInputClient {
     }
 
     override func doCommand(by selector: Selector) {
-        // 조합형 IME가 편집/이동 키를 명령으로 넘길 때(조합 중이 아님) — 물리 키 down+up으로 전달
-        let usage: UInt8?
+        // 조합형 IME가 편집/이동 키를 명령으로 넘길 때(조합 중이 아님). 입력기가 준비돼 있으면 글자와 같은 연결로
+        // Android 키를 보내 순서를 지키고(한글 확정 → 엔터), 아니면 물리 키 down+up으로 전달한다.
+        let key: (usage: UInt8, android: Int32)?
         switch selector {
-        case #selector(NSResponder.insertNewline(_:)): usage = 0x28          // Return
-        case #selector(NSResponder.insertTab(_:)): usage = 0x2B              // Tab
-        case #selector(NSResponder.deleteBackward(_:)): usage = 0x2A         // Backspace
-        case #selector(NSResponder.deleteForward(_:)): usage = 0x4C          // Forward Delete
-        case #selector(NSResponder.moveLeft(_:)): usage = 0x50
-        case #selector(NSResponder.moveRight(_:)): usage = 0x4F
-        case #selector(NSResponder.moveUp(_:)): usage = 0x52
-        case #selector(NSResponder.moveDown(_:)): usage = 0x51
-        case #selector(NSResponder.moveToBeginningOfLine(_:)): usage = 0x4A  // Home
-        case #selector(NSResponder.moveToEndOfLine(_:)): usage = 0x4D        // End
-        case #selector(NSResponder.pageUp(_:)): usage = 0x4B
-        case #selector(NSResponder.pageDown(_:)): usage = 0x4E
-        default: usage = nil
+        case #selector(NSResponder.insertNewline(_:)): key = (0x28, 66)           // Return / KEYCODE_ENTER
+        case #selector(NSResponder.insertTab(_:)): key = (0x2B, 61)               // Tab / KEYCODE_TAB
+        case #selector(NSResponder.deleteBackward(_:)): key = (0x2A, 67)          // Backspace / KEYCODE_DEL
+        case #selector(NSResponder.deleteForward(_:)): key = (0x4C, 112)          // Forward Delete / KEYCODE_FORWARD_DEL
+        case #selector(NSResponder.moveLeft(_:)): key = (0x50, 21)                // KEYCODE_DPAD_LEFT
+        case #selector(NSResponder.moveRight(_:)): key = (0x4F, 22)               // KEYCODE_DPAD_RIGHT
+        case #selector(NSResponder.moveUp(_:)): key = (0x52, 19)                  // KEYCODE_DPAD_UP
+        case #selector(NSResponder.moveDown(_:)): key = (0x51, 20)                // KEYCODE_DPAD_DOWN
+        case #selector(NSResponder.moveToBeginningOfLine(_:)): key = (0x4A, 122)  // Home / KEYCODE_MOVE_HOME
+        case #selector(NSResponder.moveToEndOfLine(_:)): key = (0x4D, 123)        // End / KEYCODE_MOVE_END
+        case #selector(NSResponder.pageUp(_:)): key = (0x4B, 92)                  // KEYCODE_PAGE_UP
+        case #selector(NSResponder.pageDown(_:)): key = (0x4E, 93)                // KEYCODE_PAGE_DOWN
+        default: key = nil
         }
-        if let usage { sendHIDKey(usage) }
+        guard let key else { return }
+        if let ime = inputIME {
+            ime.key(key.android)
+        } else {
+            sendHIDKey(key.usage)
+        }
     }
 
     /// 물리 키 하나를 down+up으로 보낸다(명령성 키 — hidKeys에 남기지 않는다).
@@ -373,11 +395,17 @@ final class DesktopVideoView: NSView, @preconcurrency NSTextInputClient {
         let text = (string as? String) ?? (string as? NSAttributedString)?.string ?? ""
         Self.log.debug("setMarkedText len=\(text.count, privacy: .public)")
         marked = text.isEmpty ? nil : text
+        // 조합 중 글자를 기기 입력칸에도 보여 준다(빈 문자열이면 기기 쪽 조합을 지운다)
+        inputIME?.setComposing(text)
     }
 
     func unmarkText() {
         Self.log.debug("unmarkText len=\(self.marked?.count ?? 0, privacy: .public)")
-        if let marked { deliver(text: marked) }
+        if let ime = inputIME {
+            ime.finishComposing()   // 기기에 조합 중이던 글자를 그대로 확정
+        } else if let marked {
+            deliver(text: marked)
+        }
         marked = nil
     }
 

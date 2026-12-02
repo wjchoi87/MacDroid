@@ -10,8 +10,8 @@ Built on [scrcpy](https://github.com/Genymobile/scrcpy) (Apache-2.0) for the str
 
 - **Screen mirroring** — ultra-low-latency mirroring with hardware decoding (Metal + VideoToolbox), quality presets (Balanced / Crisp / Lightweight) and full manual control (codec, bitrate, resolution, fps)
 - **App launcher** — every app on your phone with its real name and icon (read on the device in about 3 s); open any of them as a window on the DeX desktop, or as a new window / restart from the right-click menu
-- **DeX desktop** — MacDroid's own desktop shell in one Mac window: wallpaper, status bar (notifications, Wi-Fi/Bluetooth/battery pages, brightness/volume, calendar), a floating Mac-style dock, desktop icons and folders. Android apps open as windows inside it in ~0.1 s — all from a single video stream, cropped per window by MacDroid. Windows have Mac title bars (close/minimize/maximize/back), drag, resize and edge snapping. The phone's own screen and power state are never touched
-- **Physical keyboard & mouse** — uhid mode gives you hover, game keys, and your phone's IME (Korean/Japanese/…) exactly like a hardware keyboard
+- **DeX desktop** — MacDroid's own desktop shell in one Mac window: wallpaper, status bar (notifications, Wi-Fi/Bluetooth/battery pages, brightness/volume, virtual-display & input-method connection status with retry, calendar), a floating Mac-style dock, desktop icons and folders. Android apps open as windows inside it in ~0.1 s — all from a single video stream, cropped per window by MacDroid. Windows have Mac title bars (close/minimize/maximize/back), drag, resize and edge snapping. The phone's own screen and power state are never touched
+- **Physical keyboard & mouse** — uhid mode gives you hover and game keys exactly like a hardware keyboard. For Korean/CJK composition, **your Mac's input source is used as-is** — switch languages on the Mac and composing/committed text lands directly in the phone's focused field (terminal apps included). For this, MacDroid auto-installs and selects a tiny dedicated input method on the phone for the session (`Helper/IME`, no internet permission) and restores your previous keyboard when the session ends
 - **Wireless** — pair with a 6-digit code, connect directly by IP, discover devices via mDNS, or switch a USB connection to Wi-Fi in one click
 - **File transfer** — send files to the phone's Download folder
 - **Menu bar quick mirror** — start mirroring right from the menu bar
@@ -40,7 +40,7 @@ adb and scrcpy are bundled — nothing else to install. The optional CLI (`macdr
 - [Xcode](https://developer.apple.com/xcode/) 16 or later (a command-line build is enough)
 - [Homebrew](https://brew.sh)
 - Android SDK `platform-tools` (adb), `build-tools` (aapt2, d8) and one `platforms/android-*` — easiest via [Android Studio](https://developer.android.com/studio) or `sdkmanager`
-- A JDK (`javac`) — used once to build the small on-device app indexer (`Helper/AppIndex`)
+- A JDK (`javac`) — used to build the small on-device app indexer (`Helper/AppIndex`) and the dedicated input method APK (`Helper/IME`)
 - On the phone: **Developer options → USB debugging** (and **Wireless debugging** for Wi-Fi)
 
 ### Build from source
@@ -67,7 +67,7 @@ open build/DerivedData/Build/Products/Release/MacDroid.app
 
 To make release zips (app + CLI + SHA256SUMS) run `./scripts/package-release.sh` — add `--publish` to create the GitHub release.
 
-The build scripts (`scripts/fetch-vendor.sh`, `scripts/build-helper.sh`) bundle `adb`, `scrcpy` (with its dylib tree), `aapt2` and the app indexer into the app, so the finished app has **no external dependencies** — end users never need Homebrew, a JDK or the Android SDK to run it.
+The build scripts (`scripts/fetch-vendor.sh`, `scripts/build-helper.sh`, `scripts/build-ime.sh`) bundle `adb`, `scrcpy` (with its dylib tree), `aapt2`, the app indexer and the input method APK into the app, so the finished app has **no external dependencies** — end users never need Homebrew, a JDK or the Android SDK to run it.
 
 If your binaries live somewhere unusual, override them:
 
@@ -158,6 +158,7 @@ Notes:
 - **DeX desktop** — MacDroid talks to `scrcpy-server` directly (no scrcpy window): one virtual display without system decorations, H.264 decoded with VideoToolbox, and every Android freeform window is drawn as a crop of that single stream (IOSurface + `contentsRect`). Input goes back over scrcpy's control socket; window positions come from `cmd activity stack list`
 - **DeX windows (app launch / CLI)** — each window is a separate scrcpy instance with `--new-display` + `--start-app`, giving every app its own virtual display
 - **App icons & names** — an on-device indexer (`Helper/AppIndex`, run with `app_process`) returns every launcher app with its real label and rendered icon in one pass; falls back to `pm list` + APK + `aapt2`
+- **Text input** — text composed by the Mac's input source is inserted by the on-phone MacDroid input method (`Helper/IME`, auto-installed over adb) via `InputConnection.commitText`. Unlike clipboard + Ctrl+V, this works even in apps that ignore the paste key (terminals) and never touches the phone's clipboard. If the connection drops, MacDroid reconnects automatically while the session is alive; once the session ends (or the Mac app dies), the input method switches back to your previous keyboard on its own. While DeX is open, tapping a text field on the phone itself shows an "open phone keyboard" panel — one tap switches to the phone's keyboard, and typing from the Mac again switches back automatically
 - **Device tracking** — `adb track-devices` with a proper length-prefixed frame parser
 
 ## Support

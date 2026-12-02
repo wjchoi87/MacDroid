@@ -274,6 +274,8 @@ private struct WindowDockOverlap: NSViewRepresentable {
    - 알림: 폰 알림 목록(누르면 그 앱을 데스크톱에서 연다), 개수 배지
    - Wi-Fi: 폰 Wi-Fi 설정 화면을 데스크톱 창으로(네트워크 선택·비밀번호 입력은 안드로이드 화면 그대로)
    - 밝기·소리: 슬라이더(폰 화면 밝기·미디어 볼륨 — 소리는 폰에서 난다)
+   - 입력기: MacDroid 입력기 연결 상태(연결 중 스피너 / 완료 키보드 / 실패 경고 — 실패 시 누르면 재시도)
+   - 디스플레이: 가상 디스플레이 연결 상태(연결 중 스피너 / 연결됨 / 실패·폰 절전 주황 — 실패 시 누르면 재시작)
    - 날짜·시간: 맥 메뉴막대 시계 설정(날짜·요일·초·24시간·오전/오후)과 언어를 따른다, 누르면 미니 달력 */
 private struct StatusBar: View {
     let session: DesktopSession
@@ -321,6 +323,8 @@ private struct StatusBar: View {
                     .frame(width: 8, height: 13)
                     .opacity(session.bluetoothOn == false ? 0.4 : 1)
             }
+            imeStatusItem
+            displayStatusItem
             if let level = device?.batteryLevel {
                 StatusItem(help: String(localized: "배터리 설정 열기")) {
                     activePanel = nil
@@ -337,6 +341,56 @@ private struct StatusBar: View {
         .padding(.horizontal, 8)
         .frame(height: 28)
         .background(Color.black.opacity(0.82))
+    }
+
+    /// 가상 디스플레이(스트림) 연결 상태 — 클릭하면 연결 상태 패널. 실패·폰 절전은 주황.
+    @ViewBuilder private var displayStatusItem: some View {
+        switch session.phase {
+        case .idle, .starting:
+            panelItem(.connection, help: String(localized: "가상 디스플레이 연결 중…")) {
+                Image(systemName: "display")
+                ProgressView().controlSize(.mini)
+            }
+        case .running:
+            panelItem(.connection, help: session.phoneAsleep
+                      ? String(localized: "폰 절전으로 데스크톱 멈춤")
+                      : String(localized: "가상 디스플레이 연결됨")) {
+                Image(systemName: "display")
+                    .foregroundStyle(session.phoneAsleep ? .orange : .white)
+            }
+        case .failed:
+            panelItem(.connection, help: String(localized: "디스플레이 연결 실패")) {
+                Image(systemName: "display")
+                    .foregroundStyle(.orange)
+            }
+        }
+    }
+
+    /// 입력기 연결 상태 — 클릭하면 연결 상태 패널(재시도·전환 버튼은 패널 안에). 대기면 흐린 키보드.
+    @ViewBuilder private var imeStatusItem: some View {
+        switch session.imePhase {
+        case .preparing:
+            panelItem(.connection, help: String(localized: "입력기 연결 중…")) {
+                Image(systemName: "keyboard")
+                ProgressView().controlSize(.mini)
+            }
+        case .ready:
+            panelItem(.connection, help: String(localized: "입력기 연결됨 · 한글 등 글자 입력")) {
+                Image(systemName: "keyboard")
+            }
+        case .standby:
+            panelItem(.connection, help: String(localized: "폰 키보드 사용 중")) {
+                Image(systemName: "keyboard")
+                    .opacity(0.45)
+            }
+        case .failed:
+            panelItem(.connection, help: String(localized: "입력기 연결 실패")) {
+                Image(systemName: "keyboard.badge.ellipsis")
+                    .foregroundStyle(.orange)
+            }
+        case .stopped:
+            EmptyView()
+        }
     }
 
     /// 누르면 패널을 여닫는 항목 — 위치를 PanelAnchorKey로 알려 패널이 그 아래에 뜬다.
@@ -467,7 +521,7 @@ struct ClockFormat {
 
 /// 상태표시줄 패널 종류.
 enum StatusPanel: Hashable {
-    case menu, notifications, brightness, volume, calendar
+    case menu, notifications, brightness, volume, calendar, connection
 
     var width: CGFloat {
         switch self {
@@ -475,6 +529,7 @@ enum StatusPanel: Hashable {
         case .notifications: 360
         case .brightness, .volume: 280
         case .calendar: 340
+        case .connection: 300
         }
     }
 }
@@ -546,6 +601,78 @@ private struct StatusPanelView: View {
                 active = nil
                 session.openCalendar(at: date)
             }
+        case .connection:
+            ConnectionPanel(session: session)
+        }
+    }
+}
+
+/// 연결 상태 패널 — 가상 디스플레이·입력기 상태를 보여주고 실패·대기 시 재시도/전환 버튼을 제공한다.
+/* 변경 전 정책: 상태바 아이콘이 모양으로만 상태를 알렸고, 연결됨 상태에서는 클릭이 빈 동작이었다(대장님 신고).
+   변경 후 정책: 두 아이콘 모두 이 패널을 열어 상태 텍스트와 조치 버튼(재시도·맥 입력기로 전환)을 보여준다.
+   영향 범위: 상태바 디스플레이·입력기 항목의 클릭 동작. */
+private struct ConnectionPanel: View {
+    let session: DesktopSession
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("연결 상태").font(.headline)
+            row(symbol: "display", title: String(localized: "가상 디스플레이")) {
+                switch session.phase {
+                case .idle, .starting:
+                    HStack(spacing: 6) {
+                        ProgressView().controlSize(.mini)
+                        Text("연결 중…")
+                    }
+                case .running:
+                    Text(session.phoneAsleep ? String(localized: "폰 절전으로 멈춤") : String(localized: "연결됨"))
+                        .foregroundStyle(session.phoneAsleep ? .orange : .secondary)
+                case .failed(let message):
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("연결 실패").foregroundStyle(.orange)
+                        Text(message).font(.caption).foregroundStyle(.secondary).lineLimit(3)
+                        Button(String(localized: "재시도")) { session.retry() }
+                            .controlSize(.small)
+                    }
+                }
+            }
+            row(symbol: "keyboard", title: String(localized: "입력기")) {
+                switch session.imePhase {
+                case .preparing:
+                    HStack(spacing: 6) {
+                        ProgressView().controlSize(.mini)
+                        Text("연결 중…")
+                    }
+                case .ready:
+                    Text("연결됨").foregroundStyle(.secondary)
+                case .standby:
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("폰 키보드 사용 중").foregroundStyle(.secondary)
+                        Button(String(localized: "맥 입력기로 전환")) { session.retryIME() }
+                            .controlSize(.small)
+                    }
+                case .failed:
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("연결 실패").foregroundStyle(.orange)
+                        Button(String(localized: "재시도")) { session.retryIME() }
+                            .controlSize(.small)
+                    }
+                case .stopped:
+                    Text("세션 종료됨").foregroundStyle(.secondary)
+                }
+            }
+        }
+        .padding(12)
+    }
+
+    private func row<C: View>(symbol: String, title: String, @ViewBuilder content: () -> C) -> some View {
+        HStack(alignment: .top, spacing: 8) {
+            Image(systemName: symbol).frame(width: 16)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(.callout.weight(.medium))
+                content().font(.callout)
+            }
+            Spacer(minLength: 0)
         }
     }
 }

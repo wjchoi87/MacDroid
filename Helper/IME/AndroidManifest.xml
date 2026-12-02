@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- MacDroid 입력기 — 맥에서 확정/조합한 글자를 InputConnection으로 그대로 넣는다(scripts/build-ime.sh).
+     INTERNET 권한 없음: 받은 글자를 기기 밖으로 보낼 수 없다. 런처 액티비티 없음: 앱 서랍에 아이콘이 생기지 않는다. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="kr.macdroid.ime">
+
+    <application
+        android:allowBackup="false"
+        android:label="MacDroid 입력기">
+
+        <service
+            android:name=".MacDroidIme"
+            android:exported="true"
+            android:label="MacDroid 입력기"
+            android:permission="android.permission.BIND_INPUT_METHOD">
+            <intent-filter>
+                <action android:name="android.view.InputMethod" />
+            </intent-filter>
+            <meta-data
+                android:name="android.view.im"
+                android:resource="@xml/method" />
+        </service>
+    </application>
+</manifest>

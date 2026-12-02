@@ -229,6 +229,8 @@ final class AppState {
         sessions.removeAll()
         for desktop in desktops.values { desktop.stop() }
         desktops.removeAll()
+        // 키보드 복구가 adb까지 끝나고 죽도록 잠깐 기다린다(못 끝내면 기기 쪽 안전장치가 이전 키보드로 되돌린다)
+        ImeBridge.waitForRestores(timeout: 3)
     }
 
     // MARK: 기기 스냅샷 적용

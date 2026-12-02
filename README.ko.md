@@ -10,8 +10,8 @@
 
 - **화면 미러링** — 하드웨어 디코딩(Metal + VideoToolbox)으로 초저지연 미러링, 화질 프리셋(균형 / 선명 / 가볍게)과 세부 설정(코덱, 비트레이트, 해상도, fps)
 - **앱 런처** — 폰의 모든 앱을 실제 이름과 아이콘으로 보여 줍니다(기기에서 직접 읽어 약 3초). 더블클릭하면 DeX 데스크톱 안의 창으로 열리고, 우클릭 메뉴로 새 창 / 다시 시작을 할 수 있습니다
-- **DeX 데스크톱** — 맥 창 하나 안에 MacDroid만의 데스크톱 셸이 뜹니다. 배경화면, 상태표시줄(알림, Wi-Fi·블루투스·배터리 설정, 밝기·소리, 달력), 맥 스타일의 떠 있는 독, 바탕화면 아이콘과 폴더까지 있어요. 안드로이드 앱은 그 안에서 약 0.1초 만에 창으로 열립니다. 영상 스트림 하나를 MacDroid가 창마다 잘라 그리는 방식이에요. 창에는 맥 스타일 제목줄(닫기·최소화·최대화·뒤로)이 있고, 끌어서 이동·크기 조절·화면 가장자리 분할(스냅)을 할 수 있습니다. 폰 본체의 화면과 전원 상태는 절대 건드리지 않습니다
-- **물리 키보드·마우스** — uhid 모드에서는 호버, 게임 키, 폰의 입력기(한글/일본어 등)가 실제 하드웨어 키보드처럼 동작합니다
+- **DeX 데스크톱** — 맥 창 하나 안에 MacDroid만의 데스크톱 셸이 뜹니다. 배경화면, 상태표시줄(알림, Wi-Fi·블루투스·배터리 설정, 밝기·소리, 가상 디스플레이·입력기 연결 상태·재시도, 달력), 맥 스타일의 떠 있는 독, 바탕화면 아이콘과 폴더까지 있어요. 안드로이드 앱은 그 안에서 약 0.1초 만에 창으로 열립니다. 영상 스트림 하나를 MacDroid가 창마다 잘라 그리는 방식이에요. 창에는 맥 스타일 제목줄(닫기·최소화·최대화·뒤로)이 있고, 끌어서 이동·크기 조절·화면 가장자리 분할(스냅)을 할 수 있습니다. 폰 본체의 화면과 전원 상태는 절대 건드리지 않습니다
+- **물리 키보드·마우스** — uhid 모드에서는 호버, 게임 키가 실제 하드웨어 키보드처럼 동작합니다. 한글 등 조합 입력은 **맥 입력기 그대로** — 맥에서 한/영을 전환하면 조합 중인 글자와 확정 글자가 폰 입력칸에 바로 들어갑니다(터미널 앱 포함). 이를 위해 MacDroid가 세션 동안 폰에 작은 전용 입력기(`Helper/IME`, 인터넷 권한 없음)를 자동 설치·선택하고, 세션이 끝나면 원래 키보드로 되돌립니다
 - **무선** — 6자리 코드로 페어링, IP로 바로 연결, mDNS로 기기 자동 발견, 클릭 한 번으로 USB 연결을 Wi-Fi로 전환
 - **파일 전송** — 폰의 Download 폴더로 파일 보내기
 - **메뉴바 빠른 미러링** — 메뉴바에서 바로 미러링 시작
@@ -40,7 +40,7 @@ adb와 scrcpy가 앱에 들어 있어서 따로 설치할 것이 없습니다. C
 - [Xcode](https://developer.apple.com/xcode/) 16 이상(커맨드라인 빌드만으로 충분)
 - [Homebrew](https://brew.sh)
 - Android SDK `platform-tools`(adb), `build-tools`(aapt2, d8), `platforms/android-*` 하나 — [Android Studio](https://developer.android.com/studio)나 `sdkmanager`로 설치하는 게 가장 쉽습니다
-- JDK(`javac`) — 기기에서 도는 작은 앱 인덱서(`Helper/AppIndex`)를 빌드할 때 한 번 씁니다
+- JDK(`javac`) — 기기에서 도는 작은 앱 인덱서(`Helper/AppIndex`)와 전용 입력기 APK(`Helper/IME`)를 빌드할 때 씁니다
 - 폰: **개발자 옵션 → USB 디버깅**(Wi-Fi로 쓰려면 **무선 디버깅**도)
 
 ### 소스에서 빌드
@@ -67,7 +67,7 @@ open build/DerivedData/Build/Products/Release/MacDroid.app
 
 릴리스용 압축 파일(앱 + CLI + SHA256SUMS)은 `./scripts/package-release.sh`로 만듭니다. `--publish`를 붙이면 GitHub 릴리스까지 만듭니다.
 
-빌드 스크립트(`scripts/fetch-vendor.sh`, `scripts/build-helper.sh`)가 `adb`, `scrcpy`(dylib 포함), `aapt2`, 앱 인덱서를 앱 안에 묶어 줍니다. 그래서 완성된 앱은 **외부 의존성이 없습니다**. 실제 사용자는 Homebrew, JDK, Android SDK 없이 바로 실행할 수 있어요.
+빌드 스크립트(`scripts/fetch-vendor.sh`, `scripts/build-helper.sh`, `scripts/build-ime.sh`)가 `adb`, `scrcpy`(dylib 포함), `aapt2`, 앱 인덱서, 전용 입력기 APK를 앱 안에 묶어 줍니다. 그래서 완성된 앱은 **외부 의존성이 없습니다**. 실제 사용자는 Homebrew, JDK, Android SDK 없이 바로 실행할 수 있어요.
 
 바이너리가 다른 위치에 있다면 직접 지정하세요.
 
@@ -169,6 +169,7 @@ $M pair 192.168.0.10:37123 123456
 - **DeX 데스크톱** — MacDroid가 `scrcpy-server`에 직접 붙습니다(scrcpy 창 없음). 시스템 장식 없는 가상 디스플레이 하나를 H.264로 받아 VideoToolbox로 풀고, 안드로이드 freeform 창마다 그 영상의 해당 부분만 잘라 그립니다(IOSurface + `contentsRect`). 입력은 scrcpy 제어 소켓으로 돌려보내고, 창 위치는 `cmd activity stack list`로 읽습니다
 - **DeX 창(app launch / CLI)** — 창마다 `--new-display` + `--start-app`으로 별도 scrcpy를 띄워, 앱마다 자기 가상 디스플레이를 갖습니다
 - **앱 아이콘·이름** — 기기에서 도는 인덱서(`Helper/AppIndex`, `app_process`로 실행)가 런처 앱 전체의 실제 이름과 아이콘을 한 번에 돌려줍니다. 실패하면 `pm list` + APK + `aapt2`로 대신합니다
+- **텍스트 입력** — 맥 입력기가 조합한 글자를 폰의 MacDroid 입력기(`Helper/IME`, adb로 자동 설치)가 `InputConnection.commitText`로 넣습니다. 클립보드+Ctrl+V 방식과 달리 터미널처럼 붙여넣기 키를 받지 않는 앱에서도 동작하고, 폰 클립보드를 건드리지 않습니다. 연결이 끊기면 세션이 살아 있는 한 자동으로 다시 연결하고, 세션이 끝났거나 맥이 죽으면 입력기가 스스로 이전 키보드로 돌아갑니다. DeX 중 폰 본체에서 입력칸을 누르면 '폰 키보드 열기' 패널이 뜨고, 누르면 폰 키보드로 전환됩니다 — 맥에서 다시 입력하면 자동으로 MacDroid 입력기로 돌아옵니다
 - **기기 감시** — `adb track-devices`를 길이 접두 프레임 파서로 읽습니다
 
 ## 후원
