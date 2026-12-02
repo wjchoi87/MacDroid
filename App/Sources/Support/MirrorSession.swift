@@ -77,7 +77,6 @@ final class MirrorSession: VideoFeedSession {
     // MARK: VideoFeedSession(DesktopVideoView 입력 지원)
 
     func nudgeAwake() {}
-    func markKeyboardUsed() {}
     func raiseLocally(_ id: Int) {}
 
     /// Esc = 안드로이드 뒤로가기(데스크톱 세션과 동일).

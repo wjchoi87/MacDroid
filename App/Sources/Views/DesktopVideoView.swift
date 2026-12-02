@@ -1,13 +1,17 @@
 import SwiftUI
 import AppKit
+import Carbon
 import os
 
 /// 앱 창 내용 — 데스크톱 영상에서 그 창 영역만 잘라 그리고, 마우스·키보드를 기기로 보낸다.
 /* 정책: 프레임은 IOSurface를 레이어 contents로 붙이고 contentsRect로 창 영역만 보여 준다(복사 없음, 창 여러 개가
    같은 프레임을 공유). 입력 좌표는 창 영역(px) 기준으로 가상 디스플레이 좌표로 바꿔 보낸다 — 기기도 같은 z순서라
    그 지점의 맨 위 창(= 클릭한 창)이 받는다.
-   키보드: Esc는 뒤로가기(KEYCODE_BACK, 변경 전엔 KEYCODE_ESCAPE). 특수 키(엔터·지우기·방향키 등)와 Ctrl/Option 조합은 키코드로, 글자는 텍스트로 보낸다. ASCII 밖(한글 등)은
-   서버의 텍스트 주입이 못 하므로 클립보드 붙여넣기로 넣는다. ⌘C/⌘X/⌘A/⌘Z는 Ctrl 조합으로, ⌘V는 맥 클립보드를 붙여 넣는다. */
+   키보드: Esc는 뒤로가기(KEYCODE_BACK). ABC 등 비조합 입력소스는 물리 키코드(uhid) 그대로.
+   한/중/일 조합형 IME는 macOS 입력기가 조합(interpretKeyEvents)하고, 확정된 글자를 전달한다 —
+   ASCII는 눌렀던 물리 키 재전송, 비ASCII(한글 등)는 클립보드+물리 Ctrl+V(uhid)로 넣는다.
+   클립보드 방식은 폰 IME가 어느 디스플레이에 붙어 있는지와 무관하게 동작한다(폰 화면 켜짐/꺼짐 모두 한글 입력).
+   ⌘C/⌘X/⌘A/⌘Z는 Ctrl 조합, ⌘V는 맥 클립보드를 붙여 넣는다. */
 final class DesktopVideoView: NSView, @preconcurrency NSTextInputClient {
     /// 입력 경로 진단 로그 — 한글 입력이 어느 단계에서 끊기는지 Console.app(subsystem=MacDroid)에서 확인용.
     /// 입력 내용 자체는 찍지 않는다(개인정보) — 길이·ASCII 여부·분기만.
@@ -170,6 +174,16 @@ final class DesktopVideoView: NSView, @preconcurrency NSTextInputClient {
     private var hidKeys: Set<UInt8> = []
     /// 직전 Caps Lock 상태(flagsChanged에서 토글 감지용).
     private var capsLockOn = false
+    /// 조합형 IME 경로에서 interpretKeyEvents에 넘긴 직전 키 이벤트 — ASCII 확정 시 물리 키 재전송에 쓴다.
+    private var pendingKeyEvent: NSEvent?
+
+    /// 현재 macOS 입력소스가 한/중/일 조합형 IME인지(언어 코드로 판별). ABC 등은 false → 기존 uhid 경로.
+    private static func isComposingIME() -> Bool {
+        guard let src = TISCopyCurrentKeyboardInputSource()?.takeRetainedValue(),
+              let ptr = TISGetInputSourceProperty(src, kTISPropertyInputSourceLanguages) else { return false }
+        let langs = Unmanaged<CFArray>.fromOpaque(ptr).takeUnretainedValue() as? [String] ?? []
+        return langs.contains { $0.hasPrefix("ko") || $0.hasPrefix("zh") || $0.hasPrefix("ja") }
+    }
 
     /// Shift/Ctrl/Option → HID modifier 비트(Command 제외).
     private static func hidModifiers(_ flags: NSEvent.ModifierFlags) -> UInt8 {
@@ -195,13 +209,21 @@ final class DesktopVideoView: NSView, @preconcurrency NSTextInputClient {
 
     override func keyDown(with event: NSEvent) {
         session?.nudgeAwake()
-        // 본체가 켜져 있으면 한글 IME가 데스크톱에 안 붙는다 — 안내 배너 조건 체크(DesktopSession 정책)
-        session?.markKeyboardUsed()
         // Esc = 뒤로가기(기존 UX — Android BACK 주입)
         if event.keyCode == 53 { session?.back(); return }
         // ⌘ 조합은 performKeyEquivalent(기존 주입 경로)가 담당 — HID의 GUI(Modifier)는 Android Meta로 오해되니 제외
-        guard !event.modifierFlags.contains(.command), !event.isARepeat,
-              let usage = Self.hidUsage[event.keyCode] else {
+        if event.modifierFlags.contains(.command) { return }
+        // 조합형 IME(한/중/일)거나 조합 중이면 macOS 입력기가 조합 → insertText/setMarkedText로 확정 글자를 받는다.
+        // 클립보드+물리 Ctrl+V로 넣으므로 폰 화면 상태(IME 디스플레이 바인딩)와 무관하게 한글이 된다.
+        // Ctrl/Option 조합은 기존 물리 키코드(단축키·Alt) 경로 유지 — IME로 보내면 동작이 바뀐다.
+        let shortcutMod = event.modifierFlags.contains(.control) || event.modifierFlags.contains(.option)
+        if !shortcutMod && (Self.isComposingIME() || hasMarkedText()) {
+            pendingKeyEvent = event
+            interpretKeyEvents([event])
+            return
+        }
+        // 비조합 입력소스(ABC 등) — 기존 물리 키코드(uhid) 경로 그대로
+        guard !event.isARepeat, let usage = Self.hidUsage[event.keyCode] else {
             Self.log.debug("keyDown skipped keyCode=\(event.keyCode, privacy: .public)")
             return
         }
@@ -210,7 +232,8 @@ final class DesktopVideoView: NSView, @preconcurrency NSTextInputClient {
     }
 
     override func keyUp(with event: NSEvent) {
-        guard let usage = Self.hidUsage[event.keyCode] else { return }
+        // 실제 HID로 눌렀던 키만 해제 리포트 — IME 조합 키(히스토리 없음)는 보낼 게 없다
+        guard let usage = Self.hidUsage[event.keyCode], hidKeys.contains(usage) else { return }
         hidKeys.remove(usage)
         sendHIDReport(Self.hidModifiers(event.modifierFlags))
     }
@@ -284,10 +307,16 @@ final class DesktopVideoView: NSView, @preconcurrency NSTextInputClient {
         sendHIDCombo(modifier: 0x01, key: 0x04)   // Ctrl + A
     }
 
-    private func send(text: String) {
+    /// 확정 글자 전달(조합형 IME 경로). ASCII는 텍스트 주입, 비ASCII(한글 등)는 클립보드+물리 Ctrl+V.
+    /* 변경 전 정책: 비ASCII를 setClipboard(paste:true)의 '주입 Ctrl+V'로 넣었다 — 앱들이 주입 붙여넣기 키를
+         무시해 한글이 잘되다 안됐다(폰 화면 상태에 따른 IME 디스플레이 바인딩 문제도 겹침).
+       변경 후 정책: 클립보드 설정 후 '물리(uhid) Ctrl+V'로 붙여넣는다 — 하드웨어 키보드라 앱들이 일관되게 처리하고,
+         폰 IME가 어느 디스플레이에 붙어 있는지와 무관하다. 맥 클립보드 역류는 DesktopStream이 자체 echo를 억제한다.
+       영향 범위: 데스크톱/미러 창의 한글 등 비ASCII 입력. */
+    private func deliver(text: String) {
         guard !text.isEmpty, let stream = session?.input else { return }
         let isASCII = text.unicodeScalars.allSatisfy(\.isASCII)
-        Self.log.info("send text len=\(text.count, privacy: .public) ascii=\(isASCII, privacy: .public) → \(isASCII ? "injectText" : "clipboard+paste", privacy: .public)")
+        Self.log.info("deliver len=\(text.count, privacy: .public) ascii=\(isASCII, privacy: .public) → \(isASCII ? "injectText" : "clipboard+uhidPaste", privacy: .public)")
         if isASCII {
             stream.text(text)
         } else {
@@ -300,11 +329,45 @@ final class DesktopVideoView: NSView, @preconcurrency NSTextInputClient {
     func insertText(_ string: Any, replacementRange: NSRange) {
         marked = nil
         let text = (string as? String) ?? (string as? NSAttributedString)?.string ?? ""
-        Self.log.info("insertText len=\(text.count, privacy: .public) ascii=\(text.unicodeScalars.allSatisfy(\.isASCII), privacy: .public)")
-        send(text: text)
+        let isASCII = text.unicodeScalars.allSatisfy(\.isASCII)
+        Self.log.info("insertText len=\(text.count, privacy: .public) ascii=\(isASCII, privacy: .public)")
+        if isASCII, let ev = pendingKeyEvent, text.count == 1, let usage = Self.hidUsage[ev.keyCode] {
+            // 영어/ASCII 한 글자 — 눌렀던 물리 키를 그대로 재전송(기존 uhid 동작 유지, keyUp이 해제)
+            hidKeys.insert(usage)
+            sendHIDReport(Self.hidModifiers(ev.modifierFlags))
+        } else {
+            deliver(text: text)
+        }
+        pendingKeyEvent = nil
     }
 
-    override func doCommand(by selector: Selector) {}
+    override func doCommand(by selector: Selector) {
+        // 조합형 IME가 편집/이동 키를 명령으로 넘길 때(조합 중이 아님) — 물리 키 down+up으로 전달
+        let usage: UInt8?
+        switch selector {
+        case #selector(NSResponder.insertNewline(_:)): usage = 0x28          // Return
+        case #selector(NSResponder.insertTab(_:)): usage = 0x2B              // Tab
+        case #selector(NSResponder.deleteBackward(_:)): usage = 0x2A         // Backspace
+        case #selector(NSResponder.deleteForward(_:)): usage = 0x4C          // Forward Delete
+        case #selector(NSResponder.moveLeft(_:)): usage = 0x50
+        case #selector(NSResponder.moveRight(_:)): usage = 0x4F
+        case #selector(NSResponder.moveUp(_:)): usage = 0x52
+        case #selector(NSResponder.moveDown(_:)): usage = 0x51
+        case #selector(NSResponder.moveToBeginningOfLine(_:)): usage = 0x4A  // Home
+        case #selector(NSResponder.moveToEndOfLine(_:)): usage = 0x4D        // End
+        case #selector(NSResponder.pageUp(_:)): usage = 0x4B
+        case #selector(NSResponder.pageDown(_:)): usage = 0x4E
+        default: usage = nil
+        }
+        if let usage { sendHIDKey(usage) }
+    }
+
+    /// 물리 키 하나를 down+up으로 보낸다(명령성 키 — hidKeys에 남기지 않는다).
+    private func sendHIDKey(_ usage: UInt8) {
+        guard let stream = session?.input else { return }
+        stream.uhidInput([0, 0, usage, 0, 0, 0, 0, 0])
+        stream.uhidInput([0, 0, 0, 0, 0, 0, 0, 0])
+    }
 
     func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
         let text = (string as? String) ?? (string as? NSAttributedString)?.string ?? ""
@@ -314,7 +377,7 @@ final class DesktopVideoView: NSView, @preconcurrency NSTextInputClient {
 
     func unmarkText() {
         Self.log.debug("unmarkText len=\(self.marked?.count ?? 0, privacy: .public)")
-        if let marked { send(text: marked) }
+        if let marked { deliver(text: marked) }
         marked = nil
     }
 

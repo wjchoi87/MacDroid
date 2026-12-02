@@ -58,6 +58,9 @@ final class DesktopStream: @unchecked Sendable {
         set { lock.withLock { _videoSize = newValue } }
     }
     private var _videoSize = CGSize.zero
+    /// 우리가 SET_CLIPBOARD로 직접 넣은 텍스트 목록 — 기기 echo가 이 중 하나와 같으면 맥 클립보드 동기화를 건너뛴다
+    /// (한글 입력용으로 클립보드를 쓸 때 맥 클립보드가 덮어써지는 역류 방지). 빠른 타이핑 대비 여러 개를 추적한다.
+    private var pendingInputClipboards: [String] = []
 
     init(config: Config) {
         self.config = config
@@ -134,14 +137,17 @@ final class DesktopStream: @unchecked Sendable {
             ]
         }
         if config.maxFPS > 0 { params.append("max_fps=\(config.maxFPS)") }
-        /* 변경 전 정책: 한글을 위해 폰을 잠글 때 input keyevent KEYCODE_SLEEP를 썼다 — 이 폰(One UI)에서는
-             절전으로 넘어가며 가상 디스플레이까지 검게 꺼져 "폰 화면 끄면 데스크톱도 안 보임"이었다(대장님 신고).
-           변경 후 정책: scrcpy의 turn_screen_off(SurfaceControl 화면 전원만 끄기)+stay_awake로 바꾼다 —
-             시스템은 interactive를 유지해 가상 디스플레이가 계속 렌더링되고, 서버 종료 시 화면은 자동 복구된다.
-           영향 범위: 데스크톱 세션의 scrcpy 서버 인자(설정 on일 때만). */
+        /* 변경 전 정책: 한글 IME를 데스크톱 디스플레이에 붙이려고 turn_screen_off+stay_awake로 폰 화면을 껐다
+             (폰 화면이 켜져 있으면 IME가 본체에 붙어 한글이 안 됨 — 대장님이 "잘되다 안된다"고 신고).
+           변경 후 정책: 한글 입력을 클립보드+물리 Ctrl+V로 바꿔 폰 화면 상태와 무관하게 했다. 그래서 화면은
+             끄지 않는다(turn_screen_off는 설정이 켜진 경우에만). 단, 가상 디스플레이는 시스템이 깨어 있어야
+             렌더링되므로 데스크톱(미러 아님)은 항상 stay_awake — 폰이 도즈해 데스크톱이 멈추는 것을 막는다.
+           영향 범위: 데스크톱 세션의 scrcpy 서버 인자. 미러는 본체 화면을 그대로 보여주므로 stay_awake 불필요. */
+        if !config.mirror {
+            params.append("stay_awake=true")
+        }
         if config.screenOff {
             params.append("turn_screen_off=true")
-            params.append("stay_awake=true")
         }
         let command = "CLASSPATH=/data/local/tmp/scrcpy-server.jar app_process / com.genymobile.scrcpy.Server \(serverVersion) "
             + params.joined(separator: " ")
@@ -250,7 +256,17 @@ final class DesktopStream: @unchecked Sendable {
                       let body = try? readExactly(socket, Int(len.be32(0))) else { return }
                 // SET_CLIPBOARD 직후 이 echo가 오면 기기 클립보드 설정이 실제로 성공한 것이다(진단 신호)
                 Self.log.info("device CLIPBOARD echo bytes=\(body.count, privacy: .public)")
-                if let text = String(bytes: body, encoding: .utf8) { onClipboard?(text) }
+                if let text = String(bytes: body, encoding: .utf8) {
+                    // 우리가 입력용으로 직접 넣은 텍스트의 echo면 맥 클립보드 동기화를 건너뛴다(역류 방지)
+                    let own = lock.withLock { () -> Bool in
+                        if let i = pendingInputClipboards.firstIndex(of: text) {
+                            pendingInputClipboards.remove(at: i)
+                            return true
+                        }
+                        return false
+                    }
+                    if !own { onClipboard?(text) }
+                }
             case 1:  // ACK_CLIPBOARD: sequence(8)
                 guard (try? readExactly(socket, 8)) != nil else { return }
             case 2:  // UHID_OUTPUT: id(2) + size(2) + data
@@ -325,13 +341,13 @@ final class DesktopStream: @unchecked Sendable {
     }
 
     /// 기기 클립보드 설정(+붙여넣기) — 맥 → 기기, 한글 등 비ASCII 입력에도 쓴다.
-    /* 변경 전 정책: paste=true로 SET_CLIPBOARD를 보내 서버가 KEYCODE_PASTE(279) 주입을 대신하게 했다.
-       결함(실측): KEYCODE_PASTE는 하드웨어 '붙여넣기 전용키'라 이를 처리하는 앱이 거의 없다 — 크롬 주소창 등은
-       무시해서 "SET_CLIPBOARD 전송됐는데 화면에 아무 글자도 안 찍히는" 한글 입력 불가가 발생했다.
-       변경 후 정책: 클립보드만 설정(paste=false)하고 MacDroid가 직접 Ctrl+V(V + META_CTRL_ON) 키 이벤트를
-       이어서 주입한다. 실측으로 "Device clipboard set"까지는 성공하는데 주입된 Ctrl+V가 무시되어, down과 up
-       사이에 물리 키보드 수준의 시간차(50ms)를 둔다(동시 타임스탬프의 down/up 페어를 앱이 무시할 수 있다).
-       영향 범위: 데스크톱 세션의 비ASCII(한글 등) 텍스트 입력과 ⌘V 붙여넣기. */
+    /* 변경 전 정책: paste=true면 클립보드 설정 후 '주입 Ctrl+V'(KEYCODE_V+META_CTRL)를 보냈다.
+       결함(실측): 주입 붙여넣기 키를 크롬 등 앱들이 무시해 한글이 잘되다 안됐다.
+       변경 후 정책: 클립보드만 설정(paste=false)하고, 붙여넣기는 '물리(uhid) Ctrl+V' HID 리포트로 보낸다 —
+         하드웨어 키보드 조합이라 앱들이 일관되게 처리한다. 클립보드 설정이 서버에서 처리된 뒤 오도록 down을 약간
+         지연하고, down/up 사이에 물리 키보드 수준의 시간차를 둔다. 우리가 넣은 텍스트는 lastSetClipboardText로
+         기록해 기기 echo가 맥 클립보드를 덮어쓰는 역류를 막는다.
+       영향 범위: 데스크톱/미러 세션의 비ASCII(한글 등) 텍스트 입력과 ⌘V 붙여넣기. */
     func setClipboard(_ text: String, paste: Bool) {
         let bytes = Array(text.utf8)
         Self.log.info("control SET_CLIPBOARD bytes=\(bytes.count, privacy: .public) paste=\(paste, privacy: .public)")
@@ -341,11 +357,17 @@ final class DesktopStream: @unchecked Sendable {
         msg.appendBE(UInt32(bytes.count))
         msg += bytes
         send(msg)
+        lock.withLock {
+            pendingInputClipboards.append(text)
+            if pendingInputClipboards.count > 32 { pendingInputClipboards.removeFirst() }
+        }
         guard paste else { return }
-        key(.down, keycode: 50, metaState: 0x3000)   // KEYCODE_V + META_CTRL_ON|CTRL_LEFT_ON
-        // 물리 키보드처럼 down을 누른 채 잠시 있다 뗀다 — serial 큐 순서 유지
-        controlQueue.asyncAfter(deadline: .now() + .milliseconds(50)) { [weak self] in
-            self?.key(.up, keycode: 50, metaState: 0x3000)
+        // 물리 Ctrl+V — 클립보드 설정 처리 후 down, 잠시 후 up (controlQueue 직렬 순서 유지)
+        controlQueue.asyncAfter(deadline: .now() + .milliseconds(30)) { [weak self] in
+            self?.uhidInput([0x01, 0, 0x19, 0, 0, 0, 0, 0])   // Ctrl + V down
+        }
+        controlQueue.asyncAfter(deadline: .now() + .milliseconds(80)) { [weak self] in
+            self?.uhidInput([0, 0, 0, 0, 0, 0, 0, 0])          // up
         }
     }
 

@@ -72,10 +72,8 @@ final class DesktopSession {
     private var lastAwakeCheck = Date.distantPast
     /// 폰이 잠들어(Dozing·화면보호기 등) 데스크톱이 실제로 멈춘 상태인지 — 5초마다 확인.
     private(set) var phoneAsleep = false
-    /// 폰 물리 화면이 켜져 있는지(mWakefulness=Awake) — 한글 IME가 본체에 붙어 있는 상태.
+    /// 폰 물리 화면이 켜져 있는지(mWakefulness=Awake && Display State=ON) — 전면 창 교체 감지 등에 쓴다.
     private(set) var phoneAwake = true
-    /// 사용자가 [본체 잠그기]로 화면을 끈 상태 — 한글 IME가 데스크톱에 붙는 정상 상태다.
-    private var userLockedPhone = false
     private var phoneStateTask: Task<Void, Never>?
     private var notificationTask: Task<Void, Never>?
     private var resizeTask: Task<Void, Never>?
@@ -210,7 +208,7 @@ final class DesktopSession {
         let stream = DesktopStream(config: .init(serial: serial, width: w, height: h, density: density,
                                                  bitRateMbps: max(video.bitRateMbps, 8),
                                                  maxFPS: video.maxFPS,
-                                                 screenOff: appState.settings.autoLockForIME ?? true))
+                                                 screenOff: false))
         let hub = frames
         stream.onFrame = { buffer in
             let box = PixelBox(buffer)
@@ -821,7 +819,7 @@ final class DesktopSession {
        Dreaming은 시스템이 살아 있어 데스크톱도 한글 IME도 정상 동작한다.
        변경 후 정책: 실제 멈춤은 ① Dozing(절전)이거나 ② 충전 중이 아닌데 Asleep(시스템 정지 가능)일 때로 본다.
          Dreaming(화면보호기)·충전 중 Asleep(본체 잠금 — 앱이 올린 stay_on이 시스템을 붙잡음)은 화면만 꺼진 정상 상태.
-       영향 범위: PhoneAsleepBanner 표시 여부, IME 안내 조건(markKeyboardUsed는 phoneAwake 기준). */
+       영향 범위: PhoneAsleepBanner 표시 여부. */
     func refreshPhoneState() async {
         guard let out = try? await ADB.shell(serial: serial,
             "dumpsys power | grep -m1 mWakefulness=; dumpsys display | grep -m1 'Display State='; dumpsys battery | grep -E 'powered:|status:'") else { return }
@@ -832,61 +830,24 @@ final class DesktopSession {
         // 실제로 화면이 켜져 있을 때만 IME가 본체에 붙은 상태로 본다
         let screenOn = lines.first(where: { $0.contains("Display State=") })?.hasSuffix("=ON") ?? true
         phoneAwake = awake && screenOn
-        // 사용자가 직접 폰을 켰으면 '사용자 잠금' 상태 해제 — 이후 타임아웃 잠듦은 다시 멈춤으로 본다
-        if phoneAwake { userLockedPhone = false }
         let dozing = wakeLine.contains("Dozing")
         let dreaming = wakeLine.contains("Dreaming")
         // 충전 중 판정: 유선/무선 powered 또는 status 2(충전)·5(만충전)
         let charging = lines.contains {
             $0.hasSuffix("powered: true") || $0.hasSuffix("status: 2") || $0.hasSuffix("status: 5")
         }
-        let paused = dozing || (!awake && !dreaming && !charging && !userLockedPhone)
+        let paused = dozing || (!awake && !dreaming && !charging)
         if paused != phoneAsleep { phoneAsleep = paused }
     }
 
     /// 사용자가 [폰 깨우기]를 눌렀을 때만.
     func wakePhone() {
-        userLockedPhone = false
         stream?.setDisplayPower(true)
         Task {
             await ADB.wakeIfAsleep(serial: serial)  // 실제로 잠들어 있던 경우(비충전 절전)도 깨운다
             try? await Task.sleep(for: .milliseconds(500))
             await refreshPhoneState()
         }
-    }
-
-    // MARK: 한글 입력 조건(본체 잠금)
-
-    /* 정책(한글 IME 안내): 안드로이드 IME는 한 번에 한 디스플레이만 담당한다(실측 — 인사이트 macdex-i-ime).
-       폰 본체 화면이 켜져 있으면 IME가 본체에 붙어 데스크톱 물리 키보드(uhid)의 한글이 조합되지 않고
-       영어만 입력된다. 본체를 잠그면(화면 끔) IME가 데스크톱 디스플레이로 붙어 한/영(Shift+Space)·조합이 동작한다.
-       키보드 입력이 있는데 본체가 깨어 있으면 배너로 안내하고, [본체 잠그기]는 사용자가 누를 때만 잠근다. */
-    /// 한글 입력에 본체 잠금이 필요하다는 안내 배너 표시 여부.
-    private(set) var showIMEHint = false
-
-    /// 데스크톱 창에서 키보드 입력이 시작됐을 때 — 본체가 깨어 있으면(=한글이 안 되는 상태) 안내를 띄운다.
-    func markKeyboardUsed() {
-        if phoneAwake { showIMEHint = true }
-    }
-
-    /// 사용자가 [본체 잠그기]를 눌렀을 때만 — 화면 '전원'을 끈다(절전 아님).
-    /* 변경 전 정책: input keyevent KEYCODE_SLEEP로 절전시켰다 — 이 폰(One UI)에서는 가상 디스플레이(데스크톱
-         화면)까지 검게 꺼져 "잠그면 데스크톱이 안 보인다"였다(대장님 신고).
-       변경 후 정책: scrcpy control 메시지(TYPE_SET_DISPLAY_POWER)로 폰 화면 전원만 끈다 — 시스템은 깨어
-         있어 데스크톱 화면은 계속 표시된다. 세션 시작 자동 꺼기는 서버 turn_screen_off가 담당한다.
-       영향 범위: DeX 데스크톱의 [본체 잠그기] 버튼. */
-    func lockPhoneNow() {
-        userLockedPhone = true
-        stream?.setDisplayPower(false)
-        Task {
-            try? await Task.sleep(for: .milliseconds(600))
-            await refreshPhoneState()
-            if !phoneAwake { showIMEHint = false }
-        }
-    }
-
-    func dismissIMEHint() {
-        showIMEHint = false
     }
 
     // MARK: 상태표시줄
@@ -1239,7 +1200,6 @@ protocol VideoFeedSession: AnyObject {
     var frames: FrameHub { get }
     var input: DesktopStream? { get }
     func nudgeAwake()
-    func markKeyboardUsed()
     func back()
     func back(windowID: Int)
     func raiseLocally(_ id: Int)
